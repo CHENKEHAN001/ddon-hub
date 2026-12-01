@@ -193,17 +193,32 @@ function through(entry, load, ttlMs, force) {
 
 /* ------------------------------------------------------------------ loaders */
 
+/** True only for a whole, non-negative count in the upstream JSON payload. */
+function isCount(value, allowZero = true) {
+  const minimum = allowZero ? 0 : 1
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= minimum
+  if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) return false
+  return Number.isSafeInteger(Number(value)) && Number(value) >= minimum
+}
+
 async function loadRevival(force) {
   return through(
     cache.revival,
     async () => {
       const response = await getText(CONFIG.revivalStatusUrl, CONFIG.timeoutMs, 'application/json')
       if (!response.ok) return { value: undefined, error: response.error || `HTTP ${response.status}`, http: response.status }
-      const channels = parseRevivalChannels(JSON.parse(response.text))
+      const payload = JSON.parse(response.text)
+      if (!Array.isArray(payload) || payload.length === 0 || payload.some((row) => !row || !isCount(row.server_id, false) || !isCount(row.players))) {
+        return { value: undefined, error: '接口没有返回完整的频道人数数据', http: response.status }
+      }
+      const channels = parseRevivalChannels(payload)
+      if (channels.length !== payload.length) return { value: undefined, error: '接口包含无效频道数据', http: response.status }
+      const online = channels.reduce((sum, row) => sum + row.players, 0)
+      if (!Number.isSafeInteger(online)) return { value: undefined, error: '频道人数总和超出有效范围', http: response.status }
       return {
         value: {
           channels,
-          online: channels.reduce((sum, row) => sum + row.players, 0),
+          online,
           channelCount: channels.length,
         },
         http: response.status,
@@ -220,12 +235,26 @@ async function loadLegacy(force) {
     async () => {
       const response = await getText(CONFIG.legacyStatusUrl, CONFIG.timeoutMs, 'application/json')
       if (!response.ok) return { value: undefined, error: response.error || `HTTP ${response.status}`, http: response.status }
-      const worlds = parseLegacyWorlds(JSON.parse(response.text))
+      const payload = JSON.parse(response.text)
+      if (
+        !Array.isArray(payload) ||
+        payload.length === 0 ||
+        payload.some((row) => !row || !isCount(row.Id) || !isCount(row.LoginNum) || !isCount(row.MaxLoginNum))
+      ) {
+        return { value: undefined, error: '接口没有返回完整的世界人数数据', http: response.status }
+      }
+      const worlds = parseLegacyWorlds(payload)
+      if (worlds.length !== payload.length) return { value: undefined, error: '接口包含无效世界数据', http: response.status }
+      const online = worlds.reduce((sum, row) => sum + row.players, 0)
+      const capacity = worlds.reduce((sum, row) => sum + (Number.isFinite(row.capacity) ? row.capacity : 0), 0)
+      if (!Number.isSafeInteger(online) || !Number.isSafeInteger(capacity)) {
+        return { value: undefined, error: '世界人数总和超出有效范围', http: response.status }
+      }
       return {
         value: {
           worlds,
-          online: worlds.reduce((sum, row) => sum + row.players, 0),
-          capacity: worlds.reduce((sum, row) => sum + (Number.isFinite(row.capacity) ? row.capacity : 0), 0),
+          online,
+          capacity,
           address: worlds.length > 0 ? worlds[0].address : '',
           port: worlds.length > 0 ? worlds[0].port : undefined,
         },
@@ -242,8 +271,8 @@ async function loadLegacy(force) {
  *
  * Its payload is a single object (`{ online, updated }`), not a list, so it does
  * not go through the shared parsers. The value is validated rather than trusted:
- * a missing or non-numeric `online` is reported as an error, because a card that
- * silently shows 0 is worse than one that says why it has no number.
+ * a missing, non-integer, or otherwise invalid `online` is an error, because a
+ * card that silently shows 0 is worse than one that says why it has no number.
  */
 async function loadRising(force) {
   return through(
@@ -257,9 +286,9 @@ async function loadRising(force) {
       } catch (error) {
         return { value: undefined, error: '返回的不是 JSON', http: response.status }
       }
-      const online = Number(payload && payload.online)
-      if (!Number.isFinite(online) || online < 0) {
-        return { value: undefined, error: '接口里没有 online 字段', http: response.status, upstream: response.text.slice(0, 200) }
+      const online = payload && payload.online
+      if (!Number.isSafeInteger(online) || online < 0) {
+        return { value: undefined, error: '接口里没有有效的 online 人数', http: response.status, upstream: response.text.slice(0, 200) }
       }
       return {
         value: {
@@ -371,7 +400,10 @@ async function hub(options) {
     provenance: PROVENANCE,
     links: CONFIG.links,
     servers: serverCards(revival, legacy, rising),
-    news: news.value === undefined ? null : { groups: news.value.groups, errors: news.value.errors, at: news.at, stale: news.stale === true, error: news.error ?? null },
+    news:
+      news.value === undefined
+        ? { groups: [], errors: news.error ? [news.error] : ['当前没有可用公告'], at: null, stale: false, error: news.error ?? null }
+        : { groups: news.value.groups, errors: news.value.errors, at: news.at, stale: news.stale === true, error: news.error ?? null },
     jobs: { ...SNAPSHOT, source: 'baked' },
   }
 }

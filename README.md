@@ -4,9 +4,9 @@
 
 | 产物 | 形态 | 给谁用 |
 |---|---|---|
-| `dist\ddon-hub-portable.exe` | 单文件 Windows exe，89 MB | 电脑上用，双击即开，不需要装任何东西 |
-| `dist\DDON资料站-手机版.html` | 单个 HTML 文件，756 KB | 存进手机，浏览器打开，离线可用 |
-| `dist\site\` | 静态站点（3 个文件） | 传到 Cloudflare / Netlify，所有人打开网址即最新 |
+| `dist\ddon-hub-portable.exe` | 单文件 Windows exe，约 89 MB；本地构建产物，不提交到 Git | 电脑上用，双击即开，不需要装任何东西 |
+| `dist\DDON资料站-手机版.html` | 单个 HTML 文件；当前约 9.1 MiB，随数据快照变化 | 存进手机；技能、图鉴和公告快照可离线查，在线人数需要联网 |
+| `dist\site\` | 静态网站资源（3 个部署文件） | 按根目录 wrangler.jsonc 部署；快照更新需要重新构建并部署 |
 
 ## 数据来源
 
@@ -15,11 +15,11 @@
 | 技能表（11 职业 / 307 行 / 275 张详表） | [DDON-DPS研究所 Wiki*](https://wikiwiki.jp/blacktea/) 作者整理 | 抓取后烘进产物，不自动更新 |
 | 中文译名 | 私服汉化包的文本索引（`gmd.csv`） | 同上 |
 | 在线人数 | `api.ddon.org`、`legacyddon.com/rpc/status`、`dogmarising.netlify.app/.netlify/functions/status` | 实时抓取 |
-| 公告 | `live.ddon.org`、`legacyddon.com` 首页 | 抓取，缓存 5 分钟 |
+| 公告 | `live.ddon.org`、`legacyddon.com` 首页 | 电脑版运行时抓取并缓存 5 分钟；手机版和网站版构建时抓取，并显示抓取时间 |
 
-**技能表按设计不自刷**：wikiwiki 有 Cloudflare 拦截，程序化抓取会 403；而这份数据本身也基本不变。
+**技能表是快照，不会自动刷新**。页面会标出抓取日期；需要核对最新数值时请打开原始 Wiki 检查。
 
-**DDON Revival 的人数在浏览器里取不到**——它的接口只允许自家网页读取（`Access-Control-Allow-Origin: https://live.ddon.org`）。所以手机版和网站版都收不到它，电脑版能（服务端抓取，不受 CORS 限制）。
+**DDON Revival 的人数受 CORS 限制**：手机版的本地 HTML 没有服务端，无法读取。网站版通过同源的 `/api/revival` Worker 代理读取；只有部署了本项目 Worker 的网站才会显示这项数据。直接把 `dist/site` 当纯静态文件托管时没有代理，Revival 会显示取数失败。电脑版由本地服务端读取。
 
 ## 目录
 
@@ -40,7 +40,7 @@ build/        构建与检查脚本
   make-offline.js      生成手机版 HTML
   make-web.js          生成 dist/site
   sync-check.js        解析函数与插件是否同步
-  selfcheck.js         21 项自检
+  selfcheck.js         自检数据、页面、路由和本地备注读写
   offline-check.js     上游全挂时的降级
   crash-check.js       崩溃报告是否落盘
   modes-check.js       手机版与网站版的差异
@@ -78,7 +78,7 @@ python build/site-check.py
 
 | 项 | 值 |
 |---|---|
-| 仓库 | `github.com/CHENKEHAN001/ddon-hub`（私有） |
+| 仓库 | `github.com/CHENKEHAN001/ddon-hub`（公开） |
 | Cloudflare 侧 Build command | **留空** |
 | Cloudflare 侧 Deploy command | `npx wrangler deploy`（默认） |
 | 静态目录 | 由根目录的 `wrangler.jsonc` 指定为 `./dist/site` |
@@ -98,7 +98,7 @@ node build/live-check.js https://别的地址      # 查指定地址
 ```
 
 检查根路径、数据完整性、内联脚本可解析、响应头是否按 `_headers` 下发、
-`robots.txt`、以及两个在线人数接口在真实 HTTPS 源下能否取到。
+`robots.txt`、以及 LegacyDDON 和 Dogma Rising 两个浏览器直连接口。Revival 的 /api/revival Worker 路由不由这个脚本检查。
 
 ## 依赖（构建期，不是运行期）
 
@@ -113,7 +113,7 @@ node build/live-check.js https://别的地址      # 查指定地址
 - 中文译名来自私服汉化包，版权归汉化组所有
 - 本项目只是把这两份内容整合成一个便于查阅的界面
 
-**自己人之间传阅没问题，请勿公开分发或用于商业用途。** `dist/site/robots.txt` 与 `_headers` 只是请求搜索引擎不要收录，不等于授权。
+仓库和网站是公开的，但公开访问不代表原始资料获得了新的授权。`robots.txt` 允许一般搜索引擎访问，只拒绝列出的模型训练爬虫；这些规则不改变原资料的版权或再分发许可。
 
 ## 几个踩过的坑（改代码前值得看一眼）
 

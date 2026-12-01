@@ -1,9 +1,9 @@
 """按真实网站的方式实测托管版：起本地服务 + 手机视口打开。
 
-和手机版的关键差别要看三件事：
-  1. hosted 文案而非"离线可用"
-  2. Revival 卡片不再出现（公网取不到，留着是噪音）
-  3. 两个 ACAO:* 的接口在 http 源下仍能取到
+本脚本把生成的网站文件当纯静态文件托管，没有启动 Worker，因此检查：
+  1. 页面说明静态快照不会因刷新自动更新
+  2. Revival 卡片仍出现，并说明代理路由不可用
+  3. LegacyDDON 与 Dogma Rising 的浏览器接口在 http 源下仍能取到
 """
 from __future__ import annotations
 
@@ -78,8 +78,8 @@ def main() -> int:
         # 公告区块必须真的有条目——电脑版和插件都有，缺了就是形态间不一致
         if info["newsItems"] < 1:
             problems.append("公告区没有条目（电脑版与插件都有抓取到的公告）")
-        if "官方公告" not in info["sections"]:
-            problems.append("缺少「官方公告」区块标题")
+        if "服务器公告" not in info["sections"]:
+            problems.append("缺少「服务器公告」区块标题")
 
         # 三个私服都要出现：Revival 取不到数字，但卡片必须在，
         # 否则看起来像"少了一个私服"而不是"这个源读不了"。
@@ -199,7 +199,7 @@ def main() -> int:
         for row in problems:
             print("   " + row)
         return 1
-    print("OK: 托管版按网站方式打开正常；三个私服都在、宽屏走表格窄屏走卡片、文案与出处声明正确")
+    print("OK: 纯静态网站正常；三张服务器卡片都在，Revival 说明 Worker 代理不可用，文案与出处声明正确")
     return 0
 
 

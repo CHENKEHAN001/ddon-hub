@@ -928,6 +928,9 @@ const JS = `
       html += '</div>'
       if (server.live){
         html += '<div><span class="big">' + esc(String(server.online)) + '</span><span class="unit">人在线</span></div>'
+        if (server.stale && server.error){
+          html += '<div class="cardSub">本次更新失败：' + esc(server.error) + '；以下是最近一次成功读取的数据。</div>'
+        }
         var bars = ''
         if (server.detail && server.detail.channels){
           for (var c = 0; c < server.detail.channels.length; c++){
@@ -971,9 +974,14 @@ const JS = `
       el('news').innerHTML = '<div class="card"><div class="empty">正在读取新闻…</div></div>'
     } else {
       var out = ''
-      for (var g = 0; g < news.groups.length; g++){
+      var groups = news.groups || []
+      var newsFetchedAt = news.at
+        ? new Date(news.at).toLocaleString() + (news.stale ? '（上次成功抓取）' : '（抓取）')
+        : ''
+      if (groups.length === 0) out = '<div class="card"><div class="empty">暂时没有可用公告</div></div>'
+      for (var g = 0; g < groups.length; g++){
         var group = news.groups[g]
-        out += '<div class="card"><div class="cardHead"><span class="cardName">' + esc(group.label) + '</span><span class="spacer" style="flex:1 1 auto"></span><a href="' + esc(group.url) + '" target="_blank" rel="noreferrer">官网</a></div><div class="news">'
+        out += '<div class="card"><div class="cardHead"><span class="cardName">' + esc(group.label) + '</span><span class="spacer" style="flex:1 1 auto"></span><span class="cardSub">' + esc(newsFetchedAt) + '</span><a href="' + esc(group.url) + '" target="_blank" rel="noreferrer">官网</a></div><div class="news">'
         for (var e = 0; e < group.entries.length; e++){
           var item = group.entries[e]
           out += '<div class="newsItem"><div class="newsDate">' + esc(item.date) + '</div><div><div class="newsTitle"><a href="' + esc(item.url) + '" target="_blank" rel="noreferrer">' + esc(item.title) + '</a></div>'
@@ -982,7 +990,11 @@ const JS = `
         }
         out += '</div></div>'
       }
-      if (news.errors && news.errors.length > 0) out += '<div class="card"><div class="cardSub">未取到：' + esc(news.errors.join('；')) + '</div></div>'
+      if (news.stale && news.error){
+        out += '<div class="card"><div class="cardSub">本次公告刷新失败：' + esc(news.error) + '；以上是最近一次成功读取的内容。</div></div>'
+      } else if (news.errors && news.errors.length > 0){
+        out += '<div class="card"><div class="cardSub">未取到：' + esc(news.errors.join('；')) + '</div></div>'
+      }
       el('news').innerHTML = out
     }
 
@@ -1260,7 +1272,7 @@ ${ASSETS.favicon === null ? '' : `<link rel="icon" type="image/png" href="${ASSE
 
   <div class="grid" id="servers"></div>
 
-  <h2>官方公告</h2>
+  <h2>服务器公告</h2>
   <div class="grid" id="news"></div>
 
   <h2>资料图鉴 · 怪物 / 地点 / 物品</h2>

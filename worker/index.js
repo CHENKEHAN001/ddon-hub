@@ -17,6 +17,15 @@ const UPSTREAM = 'https://api.ddon.org/api/channel-status'
 /** 与页面轮询节奏相称：上游大约每分钟变一次，缓存 20 秒足够且不浪费。 */
 const CACHE_SECONDS = 20
 
+function integerField(value, allowZero) {
+  let number
+  if (typeof value === 'number') number = value
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) number = Number(value)
+  else return null
+  if (!Number.isSafeInteger(number) || number < 0 || (!allowZero && number === 0)) return null
+  return number
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url)
@@ -51,18 +60,18 @@ export default {
       }
 
       /* 只在边缘做形状校验，不在这里做翻译——页面的解析函数与电脑版共用同一套语义。 */
-      const channels = payload
-        .map((row) => ({
-          channel: Number.parseInt(String(row?.server_id ?? ''), 10),
-          players: Number.parseInt(String(row?.players ?? ''), 10),
-        }))
-        .filter((row) => Number.isFinite(row.channel) && Number.isFinite(row.players) && row.players >= 0)
-
-      if (channels.length === 0) {
-        return new Response(JSON.stringify({ ok: false, error: '上游没有可用频道' }), { status: 502, headers })
+      const channels = payload.map((row) => ({
+        channel: integerField(row?.server_id, false),
+        players: integerField(row?.players, true),
+      }))
+      if (channels.length === 0 || channels.some((row) => row.channel === null || row.players === null)) {
+        return new Response(JSON.stringify({ ok: false, error: '上游频道人数数据为空或格式错误' }), { status: 502, headers })
       }
 
       const online = channels.reduce((sum, row) => sum + row.players, 0)
+      if (!Number.isSafeInteger(online)) {
+        return new Response(JSON.stringify({ ok: false, error: '上游人数总和超出有效范围' }), { status: 502, headers })
+      }
       return new Response(JSON.stringify({ ok: true, online, channels, fetchedAt: new Date().toISOString() }), {
         status: 200,
         headers,

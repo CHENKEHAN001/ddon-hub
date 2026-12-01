@@ -58,7 +58,7 @@ function main() {
   check('网站版不再写「如权利人认为不妥请联系删除」', !web.includes('请联系删除'))
   check('网站版标注版权归属', web.includes('版权归 DDON-DPS研究所'))
   check('网站版声明与官方/运营方无关', web.includes('与 Capcom 及任何私服运营方无关'))
-  check('手机版走另一分支（「本文件」离线说明）', phone.includes('完全离线，可存到手机里直接打开'))
+  check('手机版明确区分离线资料和联网人数', phone.includes('技能、图鉴和公告快照可离线查看；查看在线人数仍需要联网。'))
   check('手机版也不含保密要求', !phone.includes('请勿公开分发'))
 
   console.log('\n数据与结构\n')

@@ -3,8 +3,8 @@
   //
   // 静态目录 dist/site，也就是 build/make-web.js 的产物：
   //   index.html   整站（数据、样式、脚本全内联）
-  //   robots.txt   请求搜索引擎不要收录
-  //   _headers     下发 X-Robots-Tag，防止不读 robots.txt 的爬虫
+  //   robots.txt   允许一般搜索引擎访问，拒绝列出的模型训练爬虫
+  //   _headers     下发 Referrer-Policy
   //
   // main 是 worker/index.js，它只处理 /api/revival——
   // 因为 api.ddon.org 只允许 live.ddon.org 自己读取（CORS），访客浏览器直连会被拦。

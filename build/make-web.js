@@ -5,16 +5,13 @@
  * lives on a public origin:
  *
  *   1. It is `index.html` in a folder ready to deploy, not a file to carry around.
- *   2. `robots.txt` and `_headers` ask search engines not to index it. The skill
- *      table is someone else's work and the translations are a fan group's; a
- *      public URL is a different thing from a file passed around in private.
- *   3. Wording differs — the phone build talks about carrying a file around, this
- *      one about always being current.
+ *   2. `robots.txt` allows general indexing and blocks selected AI-training bots;
+ *      `_headers` sets the referrer policy.
+ *   3. The site is served at a URL, but its skill, codex, and news snapshots only
+ *      change when the author rebuilds and deploys them.
  *
- * The content is identical, Revival card included. An earlier version dropped that
- * card here on the grounds that its API can never be read from a third-party origin;
- * the result looked like a missing server rather than an explained limitation, so it
- * is back with a "本站取不到" label.
+ * The hosted page requests Revival through the same-origin `/api/revival` route.
+ * The repository's Worker serves that route; a static-only host does not.
  *
  * Run with: node build/make-web.js
  */
@@ -82,76 +79,8 @@ const HEADERS = `/*
   Referrer-Policy: no-referrer
 `
 
-/** Netlify and Cloudflare Pages both accept a `_redirects` file for 404 handling. */
-const README = `# DDON 资料站 · 网站版
-
-这个目录就是可以直接上传的静态站点，只有三个文件：
-
-- \`index.html\` —— 整站，数据、样式、脚本全在里面（${(fs.existsSync(path.join(ROOT, 'dist', 'DDON资料站-手机版.html')) ? (fs.statSync(path.join(ROOT, 'dist', 'DDON资料站-手机版.html')).size / 1024).toFixed(0) : '?')} KB 左右）
-- \`robots.txt\` —— 欢迎搜索引擎收录，但拒绝 AI 训练爬虫
-- \`_headers\` —— 只下发 \`Referrer-Policy\`（收录策略已改为允许，故不再有 X-Robots-Tag）
-
-## 部署（三种任选，都不需要域名）
-
-### Cloudflare Pages（免费版不计流量，更新次数不限）
-
-1. 登录 https://dash.cloudflare.com → Workers & Pages → Create → Pages
-2. 选 **Upload assets**（不用连 Git，直接把文件拖上去）
-3. 项目名随便起（会变成 \`<项目名>.pages.dev\`）
-4. 把这个目录里的三个文件拖进去 → Deploy
-5. 拿到形如 \`https://xxxx.pages.dev\` 的地址，发给别人即可
-
-之后每次更新：重新上传一次 \`index.html\` 即可，地址不变。
-
-### Netlify（2025-09-04 起新账号改为积分制，注意用量）
-
-1. 登录 https://app.netlify.com → Add new site → **Deploy manually**
-2. 把整个目录拖到上传区域
-3. 拿到形如 \`https://xxxx.netlify.app\` 的地址
-
-**积分账**（免费版每月 300 积分，硬上限，不会产生费用）：
-
-| 用量 | 消耗 |
-|---|---|
-| 每次「发布到生产」（更新一次） | 15 积分 |
-| 带宽 | 20 积分 / GB |
-| 访问请求 | 2 积分 / 万次 |
-| 预览部署、分支部署、构建失败 | 0 |
-
-按这个站点算：每次访问约 0.75 MB，所以 **100 GB 文件 ≈ 13.5 万次页面访问**；
-一万次访问合计约 15 + 2 = 17 积分。也就是说流量几乎用不完，
-**300 积分真正的限制是「每月最多更新 20 次」**（20 × 15 = 300）。
-
-积分用尽后不是扣费，而是**所有项目暂停**，访客看到 \`Site not available\`，
-下个月重置后恢复。所以别把更新次数刷满。
-
-### GitHub Pages
-
-1. 建一个仓库，把三个文件传进去
-2. Settings → Pages → Source 选 \`main\` 分支的 \`/\` 根目录
-3. 地址形如 \`https://<用户名>.github.io/<仓库名>/\`
-
-## 更新流程
-
-改完数据后重新生成再上传：
-
-\`\`\`bash
-node build/bake.js          # 把最新技能表烘进 src/data.js
-node build/make-web.js      # 重新生成 dist/site/
-\`\`\`
-
-然后只把 \`index.html\` 重新上传/覆盖一次。**地址不变，别人不用做任何事，刷新就是最新。**
-
-## 几点说明
-
-- **在线人数**：LegacyDDON 与 Dogma Rising 由访客的浏览器直接读取。
-  DDON Revival 的接口只允许自家网页读取，任何第三方站点都取不到，所以这里不显示它。
-- **每个人的备注改动**只存在各自的浏览器里，不会上传，互相看不到。
-  想共用一份需要后端和账号，是另一个量级的东西。
-- **出处**：技能表来自 DDON-DPS研究所 Wiki*（wikiwiki.jp/blacktea）作者整理，
-  译名来自私服汉化包。这两份都不是本项目的版权内容，**公网分发前请自行确认是否合适**。
-  \`robots.txt\` 只是请求不被收录，不等于授权。
-`
+/** Deployment guide emitted beside the three static assets. */
+const README = "# DDON 资料站 · 网站版\n\n这个目录包含三个网站资源文件和这份说明：\n\n- `index.html` —— 页面、样式、技能数据、图鉴和公告快照\n- `robots.txt` —— 允许搜索引擎访问，并拒绝指定的 AI 训练爬虫\n- `_headers` —— 对支持该格式的主机下发 `Referrer-Policy`\n\n## 推荐部署：Cloudflare Workers\n\n根目录的 `wrangler.jsonc` 将静态资源指向 `dist/site`，并使用 `worker/index.js` 提供 `/api/revival` 代理。\n\n从仓库根目录运行 `npm install`，然后运行 `npx wrangler deploy`。如果修改了页面源码或公告快照，先运行 `node build/make-web.js` 重新生成网站文件，再部署。\n\n## 纯静态托管\n\n也可以把 `index.html`、`robots.txt` 和 `_headers` 部署到静态主机。LegacyDDON 和 Dogma Rising 由浏览器直连读取；DDON Revival 需要 `/api/revival` Worker 路由，纯静态托管没有该路由时会显示取数失败。部分主机不识别 `_headers`，此时它只是不应用该文件里的响应头。\n\n## 数据更新时间\n\n- 技能表和图鉴是内嵌快照；技能表抓取日期显示在页面顶部。重新烘焙技能数据需要本机的 DSH 插件和 ddon-arc 管线。\n- 公告是构建快照，抓取时间显示在公告卡片中。运行 `node build/fetch-news.js` 更新快照，再运行 `node build/make-web.js` 生成网站文件。\n- 在线人数在页面运行时读取；Revival 经 Worker 代理，另外两台由浏览器读取。\n\n每个人的备注改动只保存在各自浏览器里，不会上传。\n\n## 出处\n\n技能数据来自 DDON-DPS研究所 Wiki* 作者整理，中文译名来自私服汉化包索引。`robots.txt` 的爬虫规则不改变原始资料的版权或再分发许可。\n"
 
 function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true })

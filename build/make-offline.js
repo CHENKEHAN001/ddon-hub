@@ -11,9 +11,9 @@
  *   Dogma Rising    ACAO: *                  -> fetchable from the page
  *   DDON Revival    ACAO: https://live.ddon.org  -> blocked by the browser
  *
- * So Revival shows as "要用电脑版" instead of a wrong number. Everything else —
- * eleven jobs, 275 detail tables, search, sorting, and note editing — works
- * offline, with edits in the browser's own storage.
+ * So Revival shows as "要用电脑版" instead of a wrong number. Skill data,
+ * the codex, search, sorting, and note editing work offline; online counts still
+ * need a network connection.
  *
  * Run with: node build/make-offline.js
  */
@@ -36,8 +36,8 @@ const ASSETS = require(path.join(ROOT, 'src', 'assets-inline.js'))
 /* The link table is the same one the desktop build uses, so an address change
    only has to be made in one place. */
 const { LINKS } = require(path.join(ROOT, 'src', 'upstream.js'))
-/* 公告由 build/fetch-news.js 抓取后烘入——电脑版与插件在服务端抓，网站版靠这个快照
-   拿到同样的条目，四个形态的公告区块才不会一个有一个没有。 */
+/* 网站版与手机版使用 build/fetch-news.js 抓取的公告快照；电脑版与插件运行时抓取。
+   四种形态使用同一解析器，但快照会比运行时结果旧，页面显示抓取时间。 */
 const NEWS = require(path.join(ROOT, 'src', 'news.js'))
 
 /**
@@ -2024,10 +2024,20 @@ const JS = String.raw`
   function legacyRows(payload){
     if (!Array.isArray(payload)) return []
     return payload.map(function(r){
-      return { name: String(r.Name || 'World'), brief: String(r.Brief || '').trim(), players: Number(r.LoginNum) || 0,
-               capacity: Number(r.MaxLoginNum) || 0, traffic: String(r.TrafficName || '').trim(),
+      if (!r || typeof r !== 'object') return null
+      var players = statusCount(r.LoginNum)
+      var capacity = statusCount(r.MaxLoginNum)
+      return { name: String(r.Name || 'World'), brief: String(r.Brief || '').trim(), players: players,
+               capacity: capacity, traffic: String(r.TrafficName || '').trim(),
                address: String(r.Addr || ''), port: Number(r.Port) || 0 }
     })
+  }
+
+  function statusCount(value){
+    if (typeof value !== 'number' && typeof value !== 'string') return null
+    if (typeof value === 'string' && value.trim() === '') return null
+    var number = Number(value)
+    return Number.isSafeInteger(number) && number >= 0 ? number : null
   }
 
   /** 一张卡片的链接行；没有链接就返回空串。 */
@@ -2102,10 +2112,10 @@ const JS = String.raw`
   }
 
   /**
-   * 官方公告。
+   * 服务器公告快照。
    *
-   * 条目是构建时抓的快照（build/fetch-news.js），所以每条都带抓取时间，
-   * 页面上也写明——电脑版和插件是运行时抓的，网站版做不到，得说清楚。
+   * 条目是构建时抓的快照（build/fetch-news.js），页面显示抓取时间。
+   * 电脑版和插件运行时抓取，因此结果可能与这份快照不同。
    */
   function renderNews(){
     var host = el('news')
@@ -2113,9 +2123,9 @@ const JS = String.raw`
     var news = boot.news || { entries: [], errors: [], fetchedAt: '' }
     var entries = news.entries || []
     var html = '<div class="card">'
-    html += '<div class="cardHead"><span class="cardName">官方公告</span>'
+    html += '<div class="cardHead"><span class="cardName">公告快照</span>'
     html += '<span class="spacer" style="flex:1 1 auto"></span>'
-    html += '<span class="cardSub">' + (news.fetchedAt ? new Date(news.fetchedAt).toLocaleDateString() + ' 抓取' : '') + '</span></div>'
+    html += '<span class="cardSub">' + (news.fetchedAt ? new Date(news.fetchedAt).toLocaleString() + ' 抓取' : '') + '</span></div>'
     if (entries.length === 0){
       html += '<div class="cardSub">本次构建没有取到公告' + ((news.errors && news.errors.length > 0) ? '：' + esc(news.errors.join('；')) : '') + '。各服务器的入口在下面「私服在线」的卡片里。</div>'
     } else {
@@ -2178,13 +2188,15 @@ const JS = String.raw`
       }).then(function(payload){
         if (n.type === 'worlds'){
           var rows = legacyRows(payload)
+          if (rows.length === 0 || rows.some(function(r){ return !r || r.players === null })) throw new Error('接口没有有效世界人数数据')
           var total = rows.reduce(function(s, r){ return s + r.players }, 0)
+          if (!Number.isSafeInteger(total)) throw new Error('世界人数总和超出有效范围')
           var box = baseBox(n)
           box.online = total
           /* 与插件同一版式：世界 / 服务器 / 负载 各一行 */
           box.meta = [
             ['世界', rows.map(function(r){
-              return esc(r.name + r.brief.replace(/^World\s*/i, ' ')) + ' · ' + r.players + '/' + r.capacity + ' 人'
+              return esc(r.name + r.brief.replace(/^World\s*/i, ' ')) + ' · ' + r.players + (r.capacity === null ? '' : '/' + r.capacity) + ' 人'
             }).join('　')],
           ]
           var first = rows[0]
@@ -2197,15 +2209,21 @@ const JS = String.raw`
         } else if (n.type === 'proxy'){
           /* Worker 代理已经校验过形状，这里只取总数与各频道 */
           if (!payload || payload.ok !== true) throw new Error((payload && payload.error) || '代理返回失败')
-          var online = Number(payload.online)
-          if (!isFinite(online)) throw new Error('代理返回里没有 online')
+          var online = payload.online
+          if (!Number.isSafeInteger(online) || online < 0) throw new Error('代理没有返回有效人数')
+          var channels = payload.channels
+          if (!Array.isArray(channels) || channels.length === 0 || channels.some(function(c){
+            return !c || !Number.isSafeInteger(c.channel) || c.channel <= 0 || !Number.isSafeInteger(c.players) || c.players < 0
+          })) throw new Error('代理没有返回完整频道人数数据')
+          var channelTotal = channels.reduce(function(s, c){ return s + c.players }, 0)
+          if (!Number.isSafeInteger(channelTotal) || channelTotal !== online) throw new Error('频道人数明细与总人数不一致')
           var box2 = baseBox(n)
           box2.online = online
-          box2.chips = (payload.channels || []).map(function(c){ return 'CH' + c.channel + ' <b>' + c.players + '</b>' })
+          box2.chips = channels.map(function(c){ return 'CH' + c.channel + ' <b>' + c.players + '</b>' })
           done(box2)
         } else {
-          var online2 = Number(payload && payload.online)
-          if (!isFinite(online2)) throw new Error('接口里没有 online 字段')
+          var online2 = payload && payload.online
+          if (!Number.isSafeInteger(online2) || online2 < 0) throw new Error('接口里没有有效的 online 人数')
           var box3 = baseBox(n)
           box3.online = online2
           if (payload.updated) box3.note = payload.updated
@@ -2758,6 +2776,9 @@ const JS = String.raw`
  */
 function buildPage(options) {
   const hosted = options.hosted === true
+  const liveStatusNote = hosted
+    ? 'LegacyDDON 与 Dogma Rising 由浏览器直连；DDON Revival 通过同源 /api/revival Worker 代理读取。静态托管若未配置本项目 Worker，Revival 会显示取数失败。查看在线人数需要联网。'
+    : 'LegacyDDON 与 Dogma Rising 需要联网直连；DDON Revival 受 CORS 限制，本地文件无法读取。'
   const boot = {
     jobs: SNAPSHOT.jobs,
     legend: LEGEND,
@@ -2767,8 +2788,7 @@ function buildPage(options) {
     links: LINKS,
     news: NEWS,
     hosted,
-    /* 怪物图鉴：和技能表一样烘进页面，因为这份产物的定位就是「离线可用」。
-       它是 boot 里唯一一块 ~250 KB 的数据，也正因如此手机版打开时不需要联网。 */
+    /* 怪物图鉴和技能表一样烘进页面，使图鉴可离线查；在线人数仍需网络。 */
     codex: CODEX,
   }
 
@@ -2801,13 +2821,13 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
   <header>
     ${ASSETS.crest === null ? '' : `<img class="crest" src="${ASSETS.crest}" alt="" width="26" height="26">`}
     <h1>DDON 资料站</h1>
-    <span class="tag">${hosted ? '在线版 · 每次打开都是最新' : '手机版 · 离线可用'}</span>
+    <span class="tag">${hosted ? '网站版 · 快照随部署更新' : '手机版 · 数据可离线查'}</span>
     <span class="tag" id="captured"></span>
     <span class="spacer"></span>
     <button type="button" id="refresh">刷新人数</button>
   </header>
 
-  <h2>官方公告</h2>
+  <h2>服务器公告</h2>
   <div class="grid" id="news"></div>
 
   <h2>私服在线</h2>
@@ -2863,11 +2883,11 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
 
   <div class="foot">
     <div class="footRow"><span>技能表</span><span>来自 <a href="${esc(LINKS.wiki)}" target="_blank" rel="noreferrer">DDON-DPS研究所 Wiki*</a>（wikiwiki.jp/blacktea）作者整理，抓取于 ${esc(manifest.capturedAt)}${
-      hosted ? '，本站内容随作者更新，刷新页面即为最新。' : '，烘在本文件里，不会自动更新。'
+      hosted ? '，本站快照由作者重新部署后更新；刷新页面不会刷新技能或公告快照。' : '，烘在本文件里，不会自动更新。'
     }</span></div>
     <div class="footRow"><span>译名</span><span>来自私服汉化包索引，非官方译名；版权归原汉化组所有。</span></div>
     <div class="footRow"><span>资料与社区</span><span id="links"></span></div>
-    <div class="footRow"><span>在线人数</span><span>LegacyDDON 与 Dogma Rising 由你的浏览器直接读取；DDON Revival 的接口禁止跨站读取，本页取不到。</span></div>
+    <div class="footRow"><span>在线人数</span><span>${liveStatusNote}</span></div>
     <div class="footRow"><span>你的改动</span><span>只存在你这台设备的浏览器里，不会上传，别人也看不到。</span></div>
     ${
       /*
@@ -2877,7 +2897,7 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
        */
       hosted
         ? '<div class="footRow"><span>出处与用途</span><span>非官方粉丝站点，与 Capcom 及任何私服运营方无关。技能表版权归 DDON-DPS研究所 Wiki* 作者，译名版权归原汉化组，本站只是整合与呈现。仅供学习交流，请勿用于商业用途。</span></div>'
-        : '<div class="footRow"><span>本文件</span><span>完全离线，可存到手机里直接打开，不需要电脑、不需要联网。</span></div>'
+        : '<div class="footRow"><span>本文件</span><span>技能、图鉴和公告快照可离线查看；查看在线人数仍需要联网。</span></div>'
     }
   </div>
 </div>

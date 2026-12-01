@@ -1,9 +1,9 @@
 /**
  * Check the deployed site end to end.
  *
- * Verifies what the recipient's browser will actually receive: the page is served
- * at the root, the data block is intact, the inline script parses, and the two
- * CORS-friendly status APIs are reachable from a real HTTPS origin.
+ * Verifies the deployed page, embedded data, inline scripts, headers, robots.txt,
+ * and the two status APIs the browser reads directly. It does not call the
+ * same-origin /api/revival Worker route.
  *
  * Run with: node build/live-check.js [url]
  */
@@ -72,10 +72,7 @@ async function main() {
     }
   }
 
-  /*
-   * 三个私服都要能出现。Revival 取不到数字是它的接口限制，但卡片必须在，
-   * 否则看起来像数据不全而不是一个说清了的限制。
-   */
+  /* The Revival card must be present even though this script does not call its Worker route. */
   if (!home.body.includes('DDON Revival')) problems.push('页面里没有 DDON Revival 卡片')
   if (!home.body.includes('min-width:900px')) problems.push('页面没有宽屏媒体查询——电脑上会是一列卡片')
 
