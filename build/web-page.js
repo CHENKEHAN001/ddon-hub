@@ -1,21 +1,7 @@
 /**
- * Build step: one self-contained HTML file for a phone.
+ * Web page generator for ddon-hub (Cloudflare Workers site).
  *
- * The exe needs a PC. This produces a single file that runs in a phone browser
- * with no server, no install and no network for the skill tables — everything is
- * inlined, exactly like the exe bakes its data in.
- *
- * What it can and cannot do is decided by the upstreams' CORS headers, measured:
- *
- *   LegacyDDON      ACAO: *                  -> fetchable from the page
- *   Dogma Rising    ACAO: *                  -> fetchable from the page
- *   DDON Revival    ACAO: https://live.ddon.org  -> blocked by the browser
- *
- * So Revival shows as "要用电脑版" instead of a wrong number. Everything else —
- * eleven jobs, 275 detail tables, search, sorting, and note editing — works
- * offline, with edits in the browser's own storage.
- *
- * Run with: node build/make-offline.js
+ * Exports `{ buildPage, checkPage }` for `build/make-web.js`.
  */
 'use strict'
 
@@ -24,125 +10,65 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 const ROOT = path.join(__dirname, '..')
-const OUT = path.join(ROOT, 'dist', 'DDON资料站-手机版.html')
 
-/* Reuse the desktop page's stylesheet so the two can't drift; the mobile overrides
-   are appended below it. The desktop client script is not reused: that one renders
-   for a mouse (hover tooltips, a five-column table, a polled payload). */
-const desktop = require(path.join(ROOT, 'src', 'page.js'))
+const { BASE_CSS } = require(path.join(ROOT, 'src', 'styles.js'))
 const { SNAPSHOT, LEGEND } = require(path.join(ROOT, 'src', 'data.js'))
 const manifest = require(path.join(ROOT, 'src', 'manifest.js'))
 const ASSETS = require(path.join(ROOT, 'src', 'assets-inline.js'))
-/* The link table is the same one the desktop build uses, so an address change
-   only has to be made in one place. */
-const { LINKS } = require(path.join(ROOT, 'src', 'upstream.js'))
-/* 公告由 build/fetch-news.js 抓取后烘入——电脑版与插件在服务端抓，网站版靠这个快照
-   拿到同样的条目，四个形态的公告区块才不会一个有一个没有。 */
+const { LINKS } = require(path.join(ROOT, 'src', 'links.js'))
 const NEWS = require(path.join(ROOT, 'src', 'news.js'))
 
-/**
- * 怪物图鉴快照。
- *
- * `src/monsters.js` 是生成物（ddon-arc/build-monsters-module.py 产出），写成 ESM
- * 是为了让插件半边 `import`；这个构建脚本是 CommonJS，所以按文本取那一个 JSON
- * 字面量再解析，而不是 require 它。
- *
- * 之所以不用正则「配平括号」而是走 JSON.parse：`export const MONSTERS = ` 后面就是
- * 一个完整的 JSON 值，取到末尾分号即可。JSON.parse 自己会把括号配平，正则做这件事
- * 才是真正脆弱的地方。解析失败直接抛错——一份坏数据烘进页面，比构建失败更糟。
- */
-const MONSTERS_SOURCE = path.join(ROOT, 'src', 'monsters.js')
 const SERVERS_SOURCE = path.join(ROOT, 'src', 'servers', 'index.json')
-
-/**
- * 图鉴数据：按服务器分开。
- *
- * 每个服务器的互动地图在自己脚本里声明了数据源（见 ddon-arc/build-servers-snapshot.py
- * 的 SERVERS 表），所以生成点与掉落天然是「该服务器的」，不需要按内容猜归属。
- *
- * 名称字典（怪物/地点/物品）三个服务器共用：同一套游戏数据、同一套译名，按服各存
- * 一份纯属浪费——整包 1270 KB 里字典只占 93 KB，其余是各服的生成点与掉落表。
- */
-const SERVERS_FILE = fs.existsSync(SERVERS_SOURCE)
-  ? JSON.parse(fs.readFileSync(SERVERS_SOURCE, 'utf8'))
-  : null
-
-/**
- * 物品来源（掉落之外的采集/商店/兑换）。
- *
- * 掉落只是物品来源之一：Revival 的 datas 目录里还有 GatheringItem（采集）、
- * Shop（普通商店）、SpecialShops（兑换）。三者加起来 gzip 约 30 KB，一并内联，
- * 省掉异步加载的复杂度。
- */
 const ITEM_SOURCES_SOURCE = path.join(ROOT, 'src', 'servers', 'item-sources.json')
+const CRAFT_SOURCE = path.join(ROOT, 'src', 'servers', 'craft.json')
+const COORDS_SOURCE = path.join(ROOT, 'src', 'servers', 'coords.json')
+
+const SERVERS_FILE = JSON.parse(fs.readFileSync(SERVERS_SOURCE, 'utf8'))
 const ITEM_SOURCES = fs.existsSync(ITEM_SOURCES_SOURCE)
   ? JSON.parse(fs.readFileSync(ITEM_SOURCES_SOURCE, 'utf8'))
   : null
-
-/**
- * 合成与强化配方（Revival 的 CraftingRecipes / CraftingRecipesGradeUp）。
- *
- * 强化那部分带 starBase/starOf：星级物品在数据里跟基础物品同名、没有独立译名，
- * 界面用「基础名 + ★」拼出来（星星个数就是星级，★★★★ 是满强）。
- */
-const CRAFT_SOURCE = path.join(ROOT, 'src', 'servers', 'craft.json')
 const CRAFT = fs.existsSync(CRAFT_SOURCE)
   ? JSON.parse(fs.readFileSync(CRAFT_SOURCE, 'utf8'))
   : null
-
-/**
- * 地点的游戏坐标（地图右下角那种 XY）。
- *
- * 由 build-coords.py 生成：从 edelarrow 地图项目的 map_params/connections/gatherPoints
- * 按公式 gx=floor((center_x+worldX*scale)/10) 算出来。各大陆有各自的 center/scale，
- * 所以两个大陆的数字不会串。只有能定位的地点才有（314 个），其余前端不显示、不瞎编。
- */
-const COORDS_SOURCE = path.join(ROOT, 'src', 'servers', 'coords.json')
 const COORDS = fs.existsSync(COORDS_SOURCE)
   ? JSON.parse(fs.readFileSync(COORDS_SOURCE, 'utf8'))
   : null
 
 const CODEX = (() => {
-  if (SERVERS_FILE !== null) {
-    const shared = {
-      capturedAt: SERVERS_FILE.capturedAt,
-      charMap: SERVERS_FILE.charMap,
-      legend: SERVERS_FILE.legend,
-      monsters: SERVERS_FILE.monsters,
-      stages: SERVERS_FILE.stages,
-      itemNames: SERVERS_FILE.itemNames,
-    }
-    const servers = {}
-    for (const [key, value] of Object.entries(SERVERS_FILE.servers)) {
-      servers[key] = {
-        label: value.label,
-        declaredIn: value.declaredIn,
-        source: value.source,
-        spots: value.spots,
-        drops: value.drops,
-        stats: value.stats,
-        /* 一个服务器可能有多份生成点数据（Revival 的普通/BR/联动/自定义），漏了这行
-           前端就拿不到，玩法切换行会是空的 */
-        variants: value.variants,
-        defaultVariant: value.defaultVariant,
-      }
-    }
-    const first = Object.keys(servers)[0]
-    return { ...shared, servers, defaultServer: first, ...servers[first],
-             itemSources: ITEM_SOURCES, craft: CRAFT, coords: COORDS }
+  const shared = {
+    capturedAt: SERVERS_FILE.capturedAt,
+    charMap: SERVERS_FILE.charMap || {},
+    legend: SERVERS_FILE.legend,
+    monsters: SERVERS_FILE.monsters,
+    stages: SERVERS_FILE.stages,
+    itemNames: SERVERS_FILE.itemNames,
   }
-  /* 还没有多服务器数据时退回单份快照，保证老流程仍能构建 */
-  const text = fs.readFileSync(MONSTERS_SOURCE, 'utf8')
-  const marker = 'export const MONSTERS = '
-  const start = text.indexOf(marker)
-  if (start < 0) throw new Error(`monsters.js: 找不到 "${marker}"`)
-  const from = start + marker.length
-  const end = text.lastIndexOf(';')
-  if (end < from) throw new Error('monsters.js: 找不到导出行末尾的分号')
-  return JSON.parse(text.slice(from, end))
+  const servers = {}
+  for (const [key, value] of Object.entries(SERVERS_FILE.servers)) {
+    servers[key] = {
+      label: value.label,
+      declaredIn: value.declaredIn,
+      source: value.source,
+      spots: value.spots,
+      drops: value.drops,
+      stats: value.stats,
+      variants: value.variants,
+      defaultVariant: value.defaultVariant,
+    }
+  }
+  const first = SERVERS_FILE.defaultServer || Object.keys(servers)[0]
+  return {
+    ...shared,
+    servers,
+    defaultServer: first,
+    ...servers[first],
+    itemSources: ITEM_SOURCES,
+    craft: CRAFT,
+    coords: COORDS,
+  }
 })()
 if (CODEX.monsters === undefined || CODEX.spots === undefined) {
-  throw new Error('monsters.js: 快照里没有 monsters/spots，生成器是不是改了结构？')
+  throw new Error('src/servers/index.json: 快照里没有 monsters/spots，请先运行 npm run sync')
 }
 
 /* --------------------------------------------------------------------- styles */
@@ -529,27 +455,68 @@ const JS = String.raw`
     return codexVariantKey()
   }
 
-  /** 某条掉落是否属于当前频道（v 为空按普通频道算）。 */
-  function dropInVariant(src, key){
+  /** 某条来源是否属于当前频道（v 为空或该服无变体时视为全频道通用）。 */
+  function sourceInVariant(src, key){
     if (!key) return true
-    var vs = (src.v && src.v.length) ? src.v : ['normal']
-    return vs.indexOf(key) >= 0
+    if (!src.v || src.v.length === 0) return true
+    return src.v.indexOf(key) >= 0
   }
 
-  /** 频道变体的显示名（normal -> 普通频道）。掉落来源里要标出只在某个频道才掉的。 */
+  /** 频道变体的显示名（normal -> 普通频道）。 */
   function variantLabel(key){
     var variants = codexVariants()
     var v = variants && variants[key]
     return (v && (v.label || v.slug)) || key
   }
 
-  /*
-   * 生成点存成紧凑数组（[m, s, min, max, n, exp, [掉落表id...]]）——三套数据一起内联，
-   * 字段名重复上万次太浪费。这里解包回上层用的对象形状，其余代码一行都不用改。
-   *
-   * 解包结果按服务器缓存：codexData() 每次渲染都会被调用，而上万条的重复解包
-   * 会让切服务器明显卡顿（切服务器时清掉，见 onCodexClick）。
-   */
+  /* 合并当前服务器全部变体的生成点与掉落表（当用户选「全部频道」时使用），按服务器缓存。 */
+  var mergedAllVariants = {}
+
+  function getMergedAllVariant(serverKey, pick){
+    if (mergedAllVariants[serverKey]) return mergedAllVariants[serverKey]
+    var allSpots = []
+    var allDrops = {}
+    var seenSpot = {}
+    var seenMon = {}
+    var seenStage = {}
+    var variants = pick.variants || {}
+    for (var vk in variants){
+      if (!Object.prototype.hasOwnProperty.call(variants, vk)) continue
+      var vd = variants[vk]
+      if (!vd) continue
+      var vdrops = vd.drops || {}
+      for (var tid in vdrops){
+        if (!Object.prototype.hasOwnProperty.call(vdrops, tid)) continue
+        allDrops[vk + ':' + tid] = vdrops[tid]
+      }
+      var vspots = vd.spots || []
+      for (var i = 0; i < vspots.length; i++){
+        var row = vspots[i]
+        var tids = row[6] || []
+        var mappedTids = []
+        for (var j = 0; j < tids.length; j++) mappedTids.push(vk + ':' + tids[j])
+        var sig = vk + '|' + row[0] + '|' + row[1] + '|' + row[2] + '|' + row[3] + '|' + mappedTids.join(',')
+        if (seenSpot[sig]) continue
+        seenSpot[sig] = 1
+        seenMon[row[0]] = 1
+        seenStage[row[1]] = 1
+        allSpots.push([row[0], row[1], row[2], row[3], row[4], row[5], mappedTids])
+      }
+    }
+    var merged = {
+      spots: allSpots,
+      drops: allDrops,
+      label: '全部频道',
+      stats: {
+        monsters: codexKeys(seenMon).length,
+        locations: codexKeys(seenStage).length,
+        spots: allSpots.length,
+      },
+    }
+    mergedAllVariants[serverKey] = merged
+    return merged
+  }
+
   var unpacked = {}
 
   function codexSpots(list, key){
@@ -563,6 +530,14 @@ const JS = String.raw`
     return out
   }
 
+  function serverItemSources(codex, serverKey){
+    var all = codex && codex.itemSources
+    if (!all) return null
+    if (all.servers && all.servers[serverKey]) return all.servers[serverKey]
+    if (all.items) return all
+    return null
+  }
+
   function codexData(){
     var codex = boot.codex
     if (!codex) return null
@@ -571,10 +546,11 @@ const JS = String.raw`
     var key = codexServerKey()
     var pick = servers[key]
     if (!pick) return codex
-    /* 有变体就用变体的生成点与掉落；解包缓存按「服务器:变体」分键，切频道要分开 */
-    var vkey = codexVariantKey()
-    var data = vkey ? (pick.variants || {})[vkey] : null
+    var isAllVar = state.codexVariant === 'all' && pick.variants && codexKeys(pick.variants).length > 1
+    var vkey = isAllVar ? 'all' : codexVariantKey()
+    var data = isAllVar ? getMergedAllVariant(key, pick) : (vkey ? (pick.variants || {})[vkey] : null)
     if (!data) data = pick
+    var srvSrc = serverItemSources(codex, key)
     return {
       capturedAt: codex.capturedAt,
       charMap: codex.charMap,
@@ -582,9 +558,10 @@ const JS = String.raw`
       monsters: codex.monsters,
       stages: codex.stages,
       itemNames: codex.itemNames,
-      itemSources: codex.itemSources,
-      /* 地点游戏坐标也要带出来——codexData() 返回的是逐字段新建的对象，
-         漏一个字段下面就拿不到（早先 coordText 一直返回空串就是漏了这行）。 */
+      itemSources: srvSrc,
+      craft: codex.craft,
+      craftMode: (srvSrc && srvSrc.craftMode) || (key === 'revival' ? 'native' : 'reference-revival'),
+      serverKey: key,
       coords: codex.coords,
       label: pick.label,
       declaredIn: pick.declaredIn,
@@ -755,81 +732,101 @@ const JS = String.raw`
     function buildItemEntries(){
       var data = codex.itemSources
       var list = []
-      if (!data || !data.items) return list
-      /* 建索引要走上万次物品名，所以这里取一次字典与星级映射，用纯函数版算 */
+      var srvItems = (data && data.items) || {}
       var names = codex.itemNames || {}
       var craftMeta = codex.craft || {}
       var starOf = craftMeta.starOf || {}
       var starBase = craftMeta.starBase || {}
       var nameOf = function(id){ return labelFrom(names, starOf, starBase, id) }
-      for (var iid in data.items){
-        if (!Object.prototype.hasOwnProperty.call(data.items, iid)) continue
-        var raw = data.items[iid]
-        var rec = { drop: [], gather: [], shop: [], exchange: [], craft: [], gradeup: [] }
+      var isRefCraft = codex.craftMode !== 'native'
+      var refTag = isRefCraft ? ' ［Revival 参考］' : ''
+
+      /* 动态把 craft.json 的合成与强化合并到物品维度（无需在三服数据里重复存三份） */
+      var craftByItem = {}
+      var gradeByItem = {}
+      var allIds = {}
+      for (var k0 in srvItems){
+        if (Object.prototype.hasOwnProperty.call(srvItems, k0)) allIds[k0] = 1
+      }
+      var craftList = craftMeta.craft || []
+      for (var ci = 0; ci < craftList.length; ci++){
+        var cr0 = craftList[ci]
+        if (!craftByItem[cr0.id]) craftByItem[cr0.id] = []
+        craftByItem[cr0.id].push(cr0)
+        allIds[cr0.id] = 1
+      }
+      var gradeList = craftMeta.gradeup || []
+      for (var gi = 0; gi < gradeList.length; gi++){
+        var gr0 = gradeList[gi]
+        if (!gradeByItem[gr0.t]) gradeByItem[gr0.t] = []
+        gradeByItem[gr0.t].push(gr0)
+        allIds[gr0.t] = 1
+      }
+
+      var hasMultiVar = Boolean(codexVariants() && codexKeys(codexVariants()).length > 1)
+      var totalVarCount = hasMultiVar ? codexKeys(codexVariants()).length : 0
+      var formatVarSuffix = function(vArr){
+        if (!hasMultiVar || !vArr || vArr.length === 0) return ''
+        if (vArr.length >= totalVarCount) return ''
+        var labels = []
+        for (var vi = 0; vi < vArr.length; vi++){
+          var vn = variantLabel(vArr[vi])
+          if (labels.indexOf(vn) < 0) labels.push(vn)
+        }
+        return labels.length ? '｜' + labels.join('/') : ''
+      }
+
+      var srcVar = sourceVariantKey()
+      for (var iid in allIds){
+        if (!Object.prototype.hasOwnProperty.call(allIds, iid)) continue
+        var raw = srvItems[iid] || []
+        var rec = {
+          drop: [],
+          gather: [],
+          shop: [],
+          exchange: [],
+          craft: craftByItem[iid] || [],
+          gradeup: gradeByItem[iid] || [],
+        }
         for (var i = 0; i < raw.length; i++){
           var src = raw[i]
+          if (srcVar && !sourceInVariant(src, srcVar)) continue
           if (src.k === 'drop') rec.drop.push(src)
           else if (src.k === 'gather') rec.gather.push(src)
           else if (src.k === 'shop') rec.shop.push(src)
           else if (src.k === 'exchange') rec.exchange.push(src)
-          else if (src.k === 'craft') rec.craft.push(src)
-          else if (src.k === 'gradeup') rec.gradeup.push(src)
         }
         var lines = { drop: [], gather: [], shop: [], exchange: [], craft: [], gradeup: [] }
-        /*
-         * 先把不属于当前频道的掉落剔掉，再统计——否则卡片上的「来源 N」和频道标签
-         * 还是全量数字，跟下面列出来的对不上。
-         */
-        var srcVar = sourceVariantKey()
-        if (srcVar){
-          rec.drop = rec.drop.filter(function (s){ return dropInVariant(s, srcVar) })
-        }
         var mons = {}
+        var monsChance = {}
         var monsVariant = {}
         for (var d = 0; d < rec.drop.length; d++){
           var m = rec.drop[d]
           mons[m.m] = (mons[m.m] || 0) + 1
+          var ch = Number(m.c || 0)
+          if (monsChance[m.m] === undefined || ch > monsChance[m.m]) monsChance[m.m] = ch
           monsVariant[m.m] = monsVariant[m.m] || []
-          /*
-           * 每只怪都标出它在哪个频道掉——包括普通频道。
-           *
-           * 早先只在非默认频道时才标，于是「林德沃姆｜自定义 频道」旁边站着光秃秃的
-           * 「盾牌哥布林」，看着像漏标了（用户就是这么问的）。数据里 v 为空就是普通
-           * 频道，那就明写「普通 频道」，别让人猜。
-           */
-          if (m.v && m.v.length){
-            for (var vi = 0; vi < m.v.length; vi++){
-              var vn = variantLabel(m.v[vi])
+          if (hasMultiVar){
+            var vs = (m.v && m.v.length) ? m.v : ['normal']
+            for (var vi = 0; vi < vs.length; vi++){
+              var vn = variantLabel(vs[vi])
               if (monsVariant[m.m].indexOf(vn) < 0) monsVariant[m.m].push(vn)
             }
-          } else if (monsVariant[m.m].indexOf('普通') < 0){
-            monsVariant[m.m].push('普通')
           }
         }
         for (var mid in mons){
           if (!Object.prototype.hasOwnProperty.call(mons, mid)) continue
+          var cstr = monsChance[mid] > 0 ? ' ' + chanceText(monsChance[mid]) : ''
           var vtag = monsVariant[mid].length ? '｜' + monsVariant[mid].join('/') + ' 频道' : ''
-          /*
-           * 掉落这一行列的是**怪物**（哪只怪掉了它），所以只写怪物名。
-           * 以前跟一个「（N 个地点）」，本意是"这只怪在 N 个地点出现"，但读起来
-           * 像在说这只怪是个地点（用户就当成"大地魔像写成地点"了）。
-           * 地点数对这个物品没有意义——要查那只怪在哪，点「按怪物」看它就行。
-           */
-          lines.drop.push(codexName(codex.monsters, mid, mid) + vtag)
+          lines.drop.push(codexName(codex.monsters, mid, mid) + cstr + vtag)
         }
         for (var g2 = 0; g2 < rec.gather.length; g2++){
           var ga = rec.gather[g2]
           var qty = ga.q ? (ga.q[0] === ga.q[1] ? '×' + ga.q[0] : '×' + ga.q[0] + '-' + ga.q[1]) : ''
-          lines.gather.push(placeText(ga.s, ga.s) + ' ' + qty)
+          lines.gather.push(placeText(ga.s, ga.s) + ' ' + qty + formatVarSuffix(ga.v))
         }
         for (var s2 = 0; s2 < rec.shop.length; s2++){
           var sh = rec.shop[s2]
-          /*
-           * 商店显示成「哪里的谁开的店」。
-           *
-           * Shop.json 只给 ShopId 与价格，玩家看到「商店 #100」毫无意义；归属来自
-           * shops_function.json（StageId -> NpcId -> ShopId）与 npc_names.csv。
-           */
           var where = ''
           var owners = sh.o || []
           if (owners.length > 0){
@@ -837,21 +834,8 @@ const JS = String.raw`
             var seenPlace = {}
             for (var oi = 0; oi < owners.length; oi++){
               var own = owners[oi]
-              /*
-               * 商店的标识是 **NPC**，不是地点。
-               *
-               * shops_function 里 key 底下挂的 NPC 散落在大陆各处（key=100 挂了 8 个，
-               * x 跨度 28 万），所以 key 不是"商店所在地"——早先拿它当地点，才出现
-               * 「斷崖的坑道·區塊」这种把副本当商店的错。NPC 名要与 Wiki 商店页一致
-               * （Rick / Rosa / Chunk …）。
-               *
-               * 坐标暂不显示：NPC 大多站在城内小地图上，那些块没有 quest_area_id，
-               * 我按世界坐标反推地块会把它标到别的大陆去（实测 Vicelot 被算成魔赤島）。
-               * 与其标错，不如只给名字——玩家认 NPC 名比认坐标管用。
-               */
               var label = own.npc || ''
-              if (!label) continue
-              if (seenPlace[label]) continue
+              if (!label || seenPlace[label]) continue
               seenPlace[label] = 1
               bits.push(label)
             }
@@ -864,7 +848,7 @@ const JS = String.raw`
           if (sh.p != null) parts.push(sh.p + ' ' + walletLabel(sh.w))
           parts.push('库存 ' + (sh.st ? String(sh.st) : '不限'))
           if (sh.sn) parts.push('全店 ' + sh.sn + ' 种')
-          lines.shop.push((where ? where + '：' : '商店 ' + sh.id + '：') + parts.join(' · '))
+          lines.shop.push((where ? where + '：' : '商店 ' + sh.id + '：') + parts.join(' · ') + formatVarSuffix(sh.v))
         }
         for (var x2 = 0; x2 < rec.exchange.length; x2++){
           var ex = rec.exchange[x2]
@@ -873,12 +857,8 @@ const JS = String.raw`
             cost.push(codexName(codex.itemNames, ex.cost[c2].id, ex.cost[c2].id) + '×' + ex.cost[c2].n)
           }
           lines.exchange.push('【' + (ex.t || '') + '】' + (ex.r || '') +
-                              (cost.length ? ' ← ' + cost.join(' + ') : ''))
+                              (cost.length ? ' ← ' + cost.join(' + ') : '') + formatVarSuffix(ex.v))
         }
-        /*
-         * 合成：这个物品是造出来的，材料是什么。
-         * 强化：星级物品（★…★★★★）是由低一星强化上来的。
-         */
         for (var cr = 0; cr < rec.craft.length; cr++){
           var rc = rec.craft[cr]
           var need = []
@@ -891,7 +871,7 @@ const JS = String.raw`
           if (rc.cost) extra.push(rc.cost + ' 金币')
           if (rc.r) extra.push('需等级 ' + rc.r)
           lines.craft.push((need.length ? need.join(' + ') : '无材料') +
-                           (extra.length ? '（' + extra.join('，') + '）' : ''))
+                           (extra.length ? '（' + extra.join('，') + '）' : '') + refTag)
         }
         for (var gu = 0; gu < rec.gradeup.length; gu++){
           var rg = rec.gradeup[gu]
@@ -901,7 +881,7 @@ const JS = String.raw`
           }
           lines.gradeup.push('由 ' + nameOf(rg.f) + ' 强化而来' +
                              (gneed.length ? ' ← ' + gneed.join(' + ') : '') +
-                             (rg.cost ? '（' + rg.cost + ' 金币）' : ''))
+                             (rg.cost ? '（' + rg.cost + ' 金币）' : '') + refTag)
         }
         var text = []
         var kinds = []
@@ -909,22 +889,21 @@ const JS = String.raw`
           if (!Object.prototype.hasOwnProperty.call(lines, kk)) continue
           if (lines[kk].length === 0) continue
           kinds.push(kk)
-          /* 搜索用的合并文本：物品名之外的来源地名/怪名也能搜到 */
           for (var t2 = 0; t2 < lines[kk].length; t2++) text.push(lines[kk][t2])
         }
+        if (kinds.length === 0) continue
         var row = codex.itemNames[iid] || {}
         list.push({
           id: iid,
           row: row,
-          /* 星级物品（★…）在字典里没有独立条目，名字靠 label 拼 */
           label: nameOf(iid),
           kinds: kinds,
-          counts: { drop: rec.drop.length, gather: rec.gather.length,
-                    shop: rec.shop.length, exchange: rec.exchange.length,
-                    craft: rec.craft.length, gradeup: rec.gradeup.length },
+          counts: { drop: lines.drop.length, gather: lines.gather.length,
+                    shop: lines.shop.length, exchange: lines.exchange.length,
+                    craft: lines.craft.length, gradeup: lines.gradeup.length },
           lines: lines,
-          sourceCount: rec.drop.length + rec.gather.length + rec.shop.length +
-                       rec.exchange.length + rec.craft.length + rec.gradeup.length,
+          sourceCount: lines.drop.length + lines.gather.length + lines.shop.length +
+                       lines.exchange.length + lines.craft.length + lines.gradeup.length,
           itemText: [row.zh || '', row.ja || '', row.en || '', nameOf(iid)].concat(text).join(' '),
         })
       }
@@ -936,7 +915,10 @@ const JS = String.raw`
     return out
   }
 
-  function codexLevel(min, max){ return min === max ? 'Lv' + min : 'Lv' + min + '-' + max }
+  function codexLevel(min, max){
+    if (!(min > 0) && !(max > 0)) return '—'
+    return min === max ? 'Lv' + min : 'Lv' + min + '-' + max
+  }
 
   /*
    * 把繁体字换成简体，好让简体键盘也能搜到。
@@ -1008,9 +990,7 @@ const JS = String.raw`
         if (row.zh && codexFold(row.zh).indexOf(needle) >= 0) return true
         if (row.ja && row.ja.toLowerCase().indexOf(needle) >= 0) return true
         if (row.en && row.en.toLowerCase().indexOf(needle) >= 0) return true
-        /* 掉落物也算命中：玩家常常是拿着一个素材找"去哪刷"。
-           但在「按物品」视图里，条目本身就是物品，上面几句已经覆盖，
-           不该再拿 itemText 去匹配（那是另一套含义）。 */
+        if (entry.label && codexFold(entry.label).indexOf(needle) >= 0) return true
         if (!itemsOnly && matchesItemName(entry.itemText, needle)) return true
         return false
       })
@@ -1019,15 +999,23 @@ const JS = String.raw`
     var isItemView = state.codexView === 'item'
     var pool = isItemView ? index.byItem : (state.codexView === 'stage' ? index.byStage : index.byMonster)
     var rows = matches(pool, isItemView)
-    /* 跨视图只在「按怪物 ↔ 按地点」之间做：「按物品」是一个独立入口，
-       而且它只按物品名匹配，自动切过去或切出来都会让人莫名其妙。 */
-    if (!isItemView && needle !== '' && rows.length === 0){
-      var otherView = state.codexView === 'stage' ? 'monster' : 'stage'
-      var otherHits = matches(otherView === 'stage' ? index.byStage : index.byMonster, false)
-      if (otherHits.length > 0){
-        state.codexView = otherView
-        renderCodexTabs()
-        rows = otherHits
+    if (isItemView && needle !== '' && rows.length === 0){
+      /* 物品名本身没命中时，兜底搜来源文本（如 NPC 名、地点名、怪物名） */
+      rows = matches(pool, false)
+    }
+    if (needle !== '' && rows.length === 0){
+      var fallbackViews = isItemView ? ['monster', 'stage'] : [state.codexView === 'stage' ? 'monster' : 'stage', 'item']
+      for (var fv = 0; fv < fallbackViews.length; fv++){
+        var vname = fallbackViews[fv]
+        var vpool = vname === 'item' ? index.byItem : (vname === 'stage' ? index.byStage : index.byMonster)
+        var hits = matches(vpool, vname === 'item')
+        if (hits.length > 0){
+          state.codexView = vname
+          isItemView = vname === 'item'
+          renderCodexTabs()
+          rows = hits
+          break
+        }
       }
     }
 
@@ -1059,13 +1047,12 @@ const JS = String.raw`
     return rows
   }
 
-  /* 掉落率：上游这一列多数是 0..1 的小数（含 1，即 100%），少数直接是 100
-     （已是百分比）。单位必须推断而不是假定——一律乘 100 会让 100 变 10000%，
-     而把 1 当百分比又会把 100% 读成 1%。分界取 1.5，上游没有落在这中间的取值。 */
+  /* 掉落率：0..1 表示比例（含 1=100%），大于 1 表示上游已直接写为百分比（如 2=2%、100=100%）。 */
   function chanceText(value){
     var chance = Number(value)
     if (!isFinite(chance) || chance <= 0) return '0%'
-    return chance <= 1.5 ? String(Math.round(chance * 1000) / 10) + '%' : String(chance) + '%'
+    var pct = chance <= 1 ? Math.round(chance * 1000) / 10 : Math.min(100, Math.round(chance * 10) / 10)
+    return String(pct) + '%'
   }
 
   /**
@@ -1097,11 +1084,10 @@ const JS = String.raw`
     var variants = codexVariants()
     if (!variants || codexKeys(variants).length < 2){ host.innerHTML = ''; host.style.display = 'none'; return }
     host.style.display = ''
-    var current = codexVariantKey()
+    var isAll = state.codexVariant === 'all'
+    var current = isAll ? '' : codexVariantKey()
     var html = '<span class="codexServerLabel">玩法</span>'
-    /* 「全部频道」放在最前面：不选它就只能看到一个频道的东西，而物品来源里的
-       Boss Rush / 联动 / 自定义掉落是按频道过滤的，玩家需要能一眼看全。 */
-    html += '<div class="job' + (state.codexVariant === 'all' ? ' on' : '') +
+    html += '<div class="job' + (isAll ? ' on' : '') +
             '" data-variant="all">全部频道</div>'
     for (var key in variants){
       if (!Object.prototype.hasOwnProperty.call(variants, key)) continue
@@ -1324,7 +1310,7 @@ const JS = String.raw`
       table += '<td title="' + esc(allLines.join('\n')) + '">' +
                esc(entry.label || row.zh || row.ja || row.en || entry.id) + '</td>'
       table += '<td>' + esc(row.ja || '') + '</td>'
-      table += '<td class="num">' + entry.sourceCount + '</td>'
+      table += '<td class="num">' + activeSourceCount(entry) + '</td>'
       table += '<td>' + esc(kinds.join(' · ')) + '</td>'
       table += '<td class="codexPlaces">' + esc(first) + '</td>'
       table += '</tr>'
@@ -1996,24 +1982,21 @@ const JS = String.raw`
    * 电脑版和插件的布局就是这样，链接跟着服务器走比单列一排更好找。
    */
   var NOTES = [
+    { id: 'revival', label: 'DDON Revival', subtitle: 'live.ddon.org · 最大私服',
+      url: '/api/revival', type: 'proxy', site: boot.links.revival,
+      links: [['官网', boot.links.revival], ['排行榜', boot.links.revivalLeaderboard],
+              ['官方 Wiki', boot.links.revivalWiki], ['怎么玩', boot.links.revivalHowToPlay]] },
+    { id: 'rising', label: 'Dogma Rising', subtitle: 'dogmarising.netlify.app · 新私服',
+      url: '/api/rising', fallbackUrl: 'https://dogmarising.netlify.app/.netlify/functions/status', type: 'single', site: boot.links.rising,
+      links: [['官网', boot.links.rising], ['Live News（Discord 实时）', boot.links.risingNews],
+              ['怎么玩', boot.links.risingHowToPlay], ['地图', boot.links.risingMap], ['Discord', boot.links.risingDiscord]] },
     { id: 'legacy', label: 'LegacyDDON', subtitle: 'legacyddon.com · 现代化重制',
-      url: 'https://legacyddon.com/rpc/status', type: 'worlds', site: boot.links.legacy,
+      url: '/api/legacy', fallbackUrl: 'https://legacyddon.com/rpc/status', type: 'worlds', site: boot.links.legacy,
       links: [['官网', boot.links.legacy], ['公告', boot.links.legacyNews], ['地图', boot.links.legacyMap],
               ['物品检索', boot.links.legacyItemSearch], ['板任务', boot.links.legacyBoardQuests],
               ['日文 wiki', boot.links.legacyJpWiki]] },
-    { id: 'rising', label: 'Dogma Rising', subtitle: 'dogmarising.netlify.app · 新私服',
-      url: 'https://dogmarising.netlify.app/.netlify/functions/status', type: 'single', site: boot.links.rising,
-      links: [['官网', boot.links.rising], ['Live News（Discord 实时）', boot.links.risingNews],
-              ['怎么玩', boot.links.risingHowToPlay], ['地图', boot.links.risingMap], ['Discord', boot.links.risingDiscord]] },
   ]
-  if (boot.hosted){
-    NOTES.unshift({ id: 'revival', label: 'DDON Revival', subtitle: 'live.ddon.org · 最大私服',
-      url: '/api/revival', type: 'proxy', site: boot.links.revival,
-      links: [['官网', boot.links.revival], ['排行榜', boot.links.revivalLeaderboard],
-              ['官方 Wiki', boot.links.revivalWiki], ['怎么玩', boot.links.revivalHowToPlay]] })
-  }
-  /* 取不到时这张卡片仍然要出现（说明原因），所以单独记下它的位置 */
-  var REVIVAL_INDEX = boot.hosted ? 0 : -1
+  var REVIVAL_INDEX = 0
 
   /* 资料与社区：不属于任何一台服务器，收在页面底部一行小链接里 */
   var RESOURCE_LINKS = [
@@ -2107,17 +2090,17 @@ const JS = String.raw`
    * 条目是构建时抓的快照（build/fetch-news.js），所以每条都带抓取时间，
    * 页面上也写明——电脑版和插件是运行时抓的，网站版做不到，得说清楚。
    */
-  function renderNews(){
+  function renderNews(overrideNews){
     var host = el('news')
     if (host === null) return
-    var news = boot.news || { entries: [], errors: [], fetchedAt: '' }
+    var news = overrideNews || boot.news || { entries: [], errors: [], fetchedAt: '' }
     var entries = news.entries || []
     var html = '<div class="card">'
     html += '<div class="cardHead"><span class="cardName">官方公告</span>'
     html += '<span class="spacer" style="flex:1 1 auto"></span>'
-    html += '<span class="cardSub">' + (news.fetchedAt ? new Date(news.fetchedAt).toLocaleDateString() + ' 抓取' : '') + '</span></div>'
+    html += '<span class="cardSub">' + (news.fetchedAt ? new Date(news.fetchedAt).toLocaleString() + ' 更新' : '') + '</span></div>'
     if (entries.length === 0){
-      html += '<div class="cardSub">本次构建没有取到公告' + ((news.errors && news.errors.length > 0) ? '：' + esc(news.errors.join('；')) : '') + '。各服务器的入口在下面「私服在线」的卡片里。</div>'
+      html += '<div class="cardSub">暂未拉取到静态公告' + ((news.errors && news.errors.length > 0) ? '：' + esc(news.errors.join('；')) : '') + '。</div>'
     } else {
       html += '<div class="newsList">'
       for (var i = 0; i < entries.length; i++){
@@ -2131,8 +2114,23 @@ const JS = String.raw`
       }
       html += '</div>'
     }
+    if (boot.links && boot.links.risingNews){
+      html += '<div class="chipRow" style="margin-top:8px"><span class="tag">Dogma Rising 公告托管于 Discord 实时频道</span>' +
+              '<a class="chip" href="' + esc(boot.links.risingNews) + '" target="_blank" rel="noreferrer">查看 Rising Live News ↗</a></div>'
+    }
     html += '</div>'
     host.innerHTML = html
+  }
+
+  function fetchLiveNews(){
+    fetch('/api/news', { cache: 'no-store' }).then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      return r.json()
+    }).then(function(payload){
+      if (payload && payload.ok === true && Array.isArray(payload.entries) && payload.entries.length > 0){
+        renderNews(payload)
+      }
+    }).catch(function(){ /* 静默保留构建期快照 */ })
   }
 
   /*
@@ -2175,23 +2173,30 @@ const JS = String.raw`
       fetch(n.url, { cache: 'no-store' }).then(function(r){
         if (!r.ok) throw new Error('HTTP ' + r.status)
         return r.json()
+      }).catch(function(err){
+        if (!n.fallbackUrl) throw err
+        return fetch(n.fallbackUrl, { cache: 'no-store' }).then(function(r){
+          if (!r.ok) throw new Error('HTTP ' + r.status)
+          return r.json()
+        })
       }).then(function(payload){
         if (n.type === 'worlds'){
-          var rows = legacyRows(payload)
+          var rows = (payload && payload.ok === true && Array.isArray(payload.worlds))
+            ? payload.worlds
+            : legacyRows(payload)
           var total = rows.reduce(function(s, r){ return s + r.players }, 0)
           var box = baseBox(n)
           box.online = total
-          /* 与插件同一版式：世界 / 服务器 / 负载 各一行 */
           box.meta = [
             ['世界', rows.map(function(r){
-              return esc(r.name + r.brief.replace(/^World\s*/i, ' ')) + ' · ' + r.players + '/' + r.capacity + ' 人'
+              return esc(r.name + String(r.brief || '').replace(/^World\s*/i, ' ')) + ' · ' + r.players + '/' + r.capacity + ' 人'
             }).join('　')],
           ]
           var first = rows[0]
           if (first && first.address){
             box.meta.push(['服务器', '<span class="mono">' + esc(first.address + (first.port ? ':' + first.port : '')) + '</span>'])
           }
-          var traffic = rows.map(function(r){ return r.traffic }).filter(function(t){ return t !== '' })
+          var traffic = rows.map(function(r){ return r.traffic }).filter(function(t){ return t && t !== '' })
           if (traffic.length > 0) box.meta.push(['负载', esc(traffic.join('　'))])
           done(box)
         } else if (n.type === 'proxy'){
@@ -2734,8 +2739,9 @@ const JS = String.raw`
   mountCraft()
   mountWidthGrip()
   el('legend').textContent = boot.legend
-  el('captured').textContent = '技能表 ' + boot.capturedAt + ' 抓取'
+  el('captured').textContent = '三服图鉴 ' + ((boot.codex && boot.codex.capturedAt) || boot.capturedAt) + ' 同步 · 技能表 ' + boot.capturedAt
   fetchLive()
+  fetchLiveNews()
 })()
 `
 
@@ -2756,8 +2762,7 @@ const JS = String.raw`
  * @param options.hosted - true when the page will be served from an http(s) origin.
  *   Only changes wording; the content is identical, Revival card included.
  */
-function buildPage(options) {
-  const hosted = options.hosted === true
+function buildPage() {
   const boot = {
     jobs: SNAPSHOT.jobs,
     legend: LEGEND,
@@ -2766,9 +2771,7 @@ function buildPage(options) {
     counts: manifest.counts,
     links: LINKS,
     news: NEWS,
-    hosted,
-    /* 怪物图鉴：和技能表一样烘进页面，因为这份产物的定位就是「离线可用」。
-       它是 boot 里唯一一块 ~250 KB 的数据，也正因如此手机版打开时不需要联网。 */
+    hosted: true,
     codex: CODEX,
   }
 
@@ -2778,19 +2781,9 @@ function buildPage(options) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#14161a">
-${
-  /*
-   * 这几个 meta 只对"存到手机里打开"有意义（Safari 的独立窗口与状态栏样式）。
-   * 网站版不加：它是给浏览器打开的，带上这些会让 iOS 把它当成一个可安装的应用。
-   * 标题同理——早先写死了"· 手机版"，网站版也照搬，浏览器标签上就一直显示手机版。
-   */
-  hosted
-    ? '<title>DDON 资料站</title>'
-    : '<meta name="apple-mobile-web-app-capable" content="yes">\n<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">\n<title>DDON 资料站 · 手机版</title>'
-}
+<title>DDON 资料站</title>
 ${ASSETS.favicon === null ? '' : `<link rel="icon" type="image/png" href="${ASSETS.favicon}">`}
-${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="${ASSETS.favicon}">`}
-<style>${desktop.CSS}</style>
+<style>${BASE_CSS}</style>
 <style>${MOBILE_CSS}</style>
 </head>
 <body>
@@ -2801,7 +2794,7 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
   <header>
     ${ASSETS.crest === null ? '' : `<img class="crest" src="${ASSETS.crest}" alt="" width="26" height="26">`}
     <h1>DDON 资料站</h1>
-    <span class="tag">${hosted ? '在线版 · 每次打开都是最新' : '手机版 · 离线可用'}</span>
+    <span class="tag">三服同步 · 网页版</span>
     <span class="tag" id="captured"></span>
     <span class="spacer"></span>
     <button type="button" id="refresh">刷新人数</button>
@@ -2816,13 +2809,14 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
   <h2>资料图鉴 · 怪物 / 地点 / 物品</h2>
   <div class="jobs" id="codexServers"></div>
   <div class="jobs" id="codexVariants"></div>
-  <input id="codexSearch" placeholder="查怪物或地点（中/日/英文，或 0x… 编号）">
+  <input id="codexSearch" placeholder="查怪物、地点或物品（中/日/英文，或 0x… 编号）">
   <div class="jobs" id="codexTabs"></div>
   <div class="toolbar"><span class="tag" id="codexMeta"></span></div>
   <div id="codexList"></div>
   <div id="codexTable" class="wideWrap"></div>
 
   <h2>合成配方 · 材料与耗时</h2>
+  <p class="craftNote">当前合成与强化配方来自 <b>DDON Revival</b> 官方数据；若你在游玩 Rising 或 Legacy，图鉴内的掉落 / 采集 / 商店 / 兑换已为对应服务器独立实时数据，下方配方供参考。</p>
   <input id="craftSearch" placeholder="查成品或材料（中/日/英文）">
   <div class="jobs" id="craftCats"></div>
   <div class="toolbar"><span class="tag" id="craftMeta"></span></div>
@@ -2830,8 +2824,7 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
   <div id="craftTable" class="wideWrap"></div>
 
   <h2>强化配方 · 星级提升</h2>
-  <p class="craftNote">星级是按数据的强化链推出来的：链上第 1 个状态就是 <b>★</b>，
-    满强 <b>★★★★</b>。Wiki 把整条链都写成同一个名字，看起来像原地升级。</p>
+  <p class="craftNote">星级按数据的强化链推导：链上第 1 个状态就是 <b>★</b>，满强 <b>★★★★</b>（来自 Revival 参考数据）。</p>
   <input id="upSearch" placeholder="查物品（中/日/英文）">
   <div class="jobs" id="upCats"></div>
   <div class="toolbar"><span class="tag" id="upMeta"></span></div>
@@ -2862,23 +2855,13 @@ ${ASSETS.favicon === null || hosted ? '' : `<link rel="apple-touch-icon" href="$
   <div class="card"><div class="cardSub" id="legend"></div></div>
 
   <div class="foot">
-    <div class="footRow"><span>技能表</span><span>来自 <a href="${esc(LINKS.wiki)}" target="_blank" rel="noreferrer">DDON-DPS研究所 Wiki*</a>（wikiwiki.jp/blacktea）作者整理，抓取于 ${esc(manifest.capturedAt)}${
-      hosted ? '，本站内容随作者更新，刷新页面即为最新。' : '，烘在本文件里，不会自动更新。'
-    }</span></div>
+    <div class="footRow"><span>三服数据</span><span>DDON Revival（live.ddon.org）、DDO Rising（edelarrow/map-spawns 普通频道 &amp; Channel 4）、LegacyDDON（legacyddon.com/api），同步于 ${esc(CODEX.capturedAt || manifest.capturedAt)}，通过 GitHub Actions 定时更新。</span></div>
+    <div class="footRow"><span>技能表</span><span>来自 <a href="${esc(LINKS.wiki)}" target="_blank" rel="noreferrer">DDON-DPS研究所 Wiki*</a>（wikiwiki.jp/blacktea）作者整理，抓取于 ${esc(manifest.capturedAt)}。</span></div>
     <div class="footRow"><span>译名</span><span>来自私服汉化包索引，非官方译名；版权归原汉化组所有。</span></div>
     <div class="footRow"><span>资料与社区</span><span id="links"></span></div>
-    <div class="footRow"><span>在线人数</span><span>LegacyDDON 与 Dogma Rising 由你的浏览器直接读取；DDON Revival 的接口禁止跨站读取，本页取不到。</span></div>
+    <div class="footRow"><span>实时状态与公告</span><span>由 Cloudflare Worker 边缘节点代理三个私服状态接口与官方公告，浏览器直连失败时自动容错。</span></div>
     <div class="footRow"><span>你的改动</span><span>只存在你这台设备的浏览器里，不会上传，别人也看不到。</span></div>
-    ${
-      /*
-       * 出处声明。早先这里写的是「请勿公开分发或用于商业用途」，隐含"这是私下传阅的东西"。
-       * 用户否掉了那个立场：技能表来自公开 wiki、译名来自流传中的汉化包，**原始资料本就是公开的**，
-       * 把整合结果藏起来没有根据。现在只保留署名与非商业声明，不再要求保密。
-       */
-      hosted
-        ? '<div class="footRow"><span>出处与用途</span><span>非官方粉丝站点，与 Capcom 及任何私服运营方无关。技能表版权归 DDON-DPS研究所 Wiki* 作者，译名版权归原汉化组，本站只是整合与呈现。仅供学习交流，请勿用于商业用途。</span></div>'
-        : '<div class="footRow"><span>本文件</span><span>完全离线，可存到手机里直接打开，不需要电脑、不需要联网。</span></div>'
-    }
+    <div class="footRow"><span>出处与用途</span><span>非官方粉丝站点，与 Capcom 及任何私服运营方无关。仅供学习交流，请勿用于商业用途。</span></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -2932,26 +2915,4 @@ function checkPage(html, label) {
   return boot
 }
 
-function main() {
-  fs.mkdirSync(path.dirname(OUT), { recursive: true })
-  const html = buildPage({ hosted: false })
-  const boot = checkPage(html, 'phone')
-  fs.writeFileSync(OUT, html, 'utf8')
-  const kb = (Buffer.byteLength(html) / 1024).toFixed(0)
-  console.log(`  ${path.basename(OUT)}  ${kb} KB`)
-  console.log('  jobs: ' + SNAPSHOT.jobs.length + ', details: ' + manifest.counts.details + ', cells: ' + manifest.counts.cells)
-  console.log('  codex: ' + CODEX.stats.monsters + ' 种怪物, ' + CODEX.stats.locations + ' 个地点, ' + CODEX.stats.spots + ' 条生成记录')
-  console.log('  links: ' + Object.keys(boot.links).length + ', 内联脚本解析通过')
-  console.log('  -> ' + OUT)
-}
-
-module.exports = { buildPage, checkPage, OUT }
-
-if (require.main === module) {
-  try {
-    main()
-  } catch (error) {
-    console.error('make-offline failed:', error && error.stack ? error.stack : error)
-    process.exit(1)
-  }
-}
+module.exports = { buildPage, checkPage }

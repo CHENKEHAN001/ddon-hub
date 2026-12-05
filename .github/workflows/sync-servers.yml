@@ -1,0 +1,43 @@
+name: Sync Three-Server Data
+
+on:
+  schedule:
+    # 每天 UTC 04:00（北京时间 12:00）自动同步三大私服最新数据与公告
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-servers
+  cancel-in-progress: false
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Sync 3 servers, fetch news, build site & verify
+        run: npm run update
+
+      - name: Commit and push updated site if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/servers/ src/news.js dist/site/
+          if git diff --cached --quiet; then
+            echo "No data changes detected; skipping commit."
+            exit 0
+          fi
+          DATE=$(date -u +%Y-%m-%d)
+          git commit -m "chore(sync): update 3-server data & site (${DATE})"
+          git pull --rebase --autostash
+          git push

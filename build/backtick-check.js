@@ -17,7 +17,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-const FILES = ['make-offline.js']
+const FILES = ['web-page.js']
 
 /** 起点：整行形如 `const NAME = \`` 或 `const NAME = String.raw\``。 */
 const OPEN = /^const\s+(\w+)\s*=\s*(?:String\.raw)?`$/

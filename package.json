@@ -1,1 +1,14 @@
-{"name":"ddon-hub-portable","private":true,"version":"1.0.0","description":"DDON 资料站便携版","dependencies":{"esbuild":"^0.28.2"},"devDependencies":{"postject":"^1.0.0-alpha.6","rcedit":"^5.0.1"}}
+{
+  "name": "ddon-hub",
+  "private": true,
+  "version": "2.0.0",
+  "description": "DDON 资料站（网页版 · 三私服自动同步）",
+  "scripts": {
+    "sync:data": "node scripts/sync-data.mjs",
+    "sync:news": "node build/fetch-news.js",
+    "sync": "node scripts/sync-data.mjs && node build/fetch-news.js",
+    "build": "node build/make-web.js",
+    "check": "node build/backtick-check.js && node build/web-check.js",
+    "update": "npm run sync && npm run build && npm run check"
+  }
+}
